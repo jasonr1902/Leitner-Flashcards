@@ -1,0 +1,15 @@
+{
+  "name": "Sample: World capitals",
+  "cards": [
+    { "front": "France", "back": "Paris" },
+    { "front": "Japan", "back": "Tokyo" },
+    { "front": "Canada", "back": "Ottawa" },
+    { "front": "Australia", "back": "Canberra" },
+    { "front": "Brazil", "back": "Brasília" },
+    { "front": "Kenya", "back": "Nairobi" },
+    { "front": "Norway", "back": "Oslo" },
+    { "front": "Egypt", "back": "Cairo" },
+    { "front": "Peru", "back": "Lima" },
+    { "front": "South Korea", "back": "Seoul" }
+  ]
+}
