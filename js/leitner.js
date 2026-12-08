@@ -67,30 +67,39 @@ function shuffleInPlace(a) {
   return a;
 }
 
+export const seenToday = (p, now = Date.now()) => !!(p && p.lastSeen && dayKey(p.lastSeen) === dayKey(now));
+
 /**
  * Build a study queue of card ids.
- * mode 'due': due cards (lowest box first) + today's allowance of new cards.
- * mode 'all': every card in order (practice; schedule untouched).
+ * 'due':   due cards (lowest box first), then today's allowance of new cards.
+ * 'ahead': cards not due yet and not studied today (soonest due first), then
+ *          new cards past today's allowance. Got it moves them up early, so a
+ *          card can climb at most one box per day.
+ * 'today': cards answered today, weakest first. Boxes don't change.
  */
 export function buildQueue(setIds, { mode = 'due', shuffle = false } = {}) {
   const now = Date.now();
-  let due = [];
-  let fresh = [];
+  const first = [];
+  const fresh = [];
   for (const setId of setIds) {
-    const cs = store.cards(setId);
-    if (mode === 'all') { due.push(...cs.map((c) => c.id)); continue; }
     let allowance = newLeftToday(setId);
-    for (const c of cs) {
+    for (const c of store.cards(setId)) {
       const p = store.prog(c.id);
-      if (isDue(p, now)) due.push({ id: c.id, box: p.box, due: p.due });
-      else if ((!p || !p.box) && allowance > 0) { fresh.push(c.id); allowance--; }
+      if (mode === 'today') {
+        if (seenToday(p, now)) first.push({ id: c.id, a: p.box || 0, b: p.lastSeen });
+      } else if (!p || !p.box) {
+        const inAllowance = allowance > 0;
+        if (inAllowance) allowance--;
+        if (inAllowance === (mode === 'due')) fresh.push(c.id);
+      } else if (mode === 'due') {
+        if (isDue(p, now)) first.push({ id: c.id, a: p.box, b: p.due });
+      } else if (!seenToday(p, now) && p.due > now) {
+        first.push({ id: c.id, a: p.due, b: p.box });
+      }
     }
   }
-  if (mode !== 'all') {
-    due.sort((a, b) => a.box - b.box || a.due - b.due);
-    due = due.map((d) => d.id);
-  }
-  const q = [...due, ...fresh];
+  first.sort((x, y) => x.a - y.a || x.b - y.b);
+  const q = [...first.map((x) => x.id), ...fresh];
   return shuffle ? shuffleInPlace(q) : q;
 }
 
@@ -98,8 +107,9 @@ export function buildQueue(setIds, { mode = 'due', shuffle = false } = {}) {
  * Record an answer and return the updated progress record (not yet saved).
  * retry = the card was already missed earlier in this session: count the
  * review but leave it in box 1, due tomorrow.
+ * practice = same-day review: count it, but leave the box and due date alone.
  */
-export function answer(card, correct, { retry = false } = {}) {
+export function answer(card, correct, { retry = false, practice = false } = {}) {
   const now = Date.now();
   const prev = store.prog(card.id);
   const p = prev
@@ -108,8 +118,9 @@ export function answer(card, correct, { retry = false } = {}) {
   p.setId = card.setId;
   p.reviews = (p.reviews || 0) + 1;
   p.lastSeen = now;
+  if (correct) p.correct = (p.correct || 0) + 1;
+  if (practice && p.box) return p;
   if (correct) {
-    p.correct = (p.correct || 0) + 1;
     if (!retry) {
       p.box = Math.min((p.box || 0) + 1, MAX_BOX);
       p.due = addDays(now, INTERVAL_DAYS[p.box]);

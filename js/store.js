@@ -1,7 +1,7 @@
 // Local-first storage. Every record lives in one IndexedDB object store and is
 // mirrored in memory (personal scale: a few thousand records at most).
 // Record shape: { id, kind, updatedAt, deleted, dirty?, ...fields }
-//   kind: 'set' | 'card' | 'prog' | 'log'
+//   kind: 'set' | 'card' | 'prog' | 'log' | 'mile'
 
 const DB_NAME = 'flashcards';
 const STORE = 'items';

@@ -11,12 +11,19 @@ Plain HTML/CSS/JS with no build step. See [PLAN.md](PLAN.md) for the design deci
 - Sets of front/back cards, with an optional image on each side
 - Leitner boxes: missed → Box 1 (tomorrow); got it → next box
   (Box 1 · 1 day, 2 · 3 days, 3 · 7 days, 4 · 14 days, 5 · 30 days)
-- Study due cards plus a daily allowance of new cards (default 20 per set),
-  or practice a whole set without changing boxes
+- Study due cards plus a daily allowance of new cards (default 20 per set)
+- Study ahead: move cards up before they're due (one box per card per day),
+  and learn new cards past the daily limit
+- Review today: go over today's cards again without changing boxes
 - Reverse (back first) and shuffle options; tap to flip, swipe or use the
   keyboard to answer (Space, ←/1, →/2)
-- Per-set mastery and box distribution; Stats page with streak, study time per
-  day and per set, and accuracy
+- Per-set mastery, box distribution and a day-by-day timeline; Stats page with
+  streak, study time per day and per set, and accuracy
+- Points and levels: due reviews score the most, new cards half, studying
+  ahead less, same-day repeats almost nothing, plus set-streak bonuses and big
+  bonuses for completing and mastering sets and for long streaks.
+  Settings → Timeline lists milestones (levels, sets completed and mastered,
+  streaks, cards learned)
 - JSON import (with merge), set export, full backup/restore
 - Light/dark/system theme, text size, sounds, haptics (iPhone: iOS 18+)
 
@@ -104,6 +111,7 @@ The format is also shown in the app under **Import JSON → Import format** and
 | `js/leitner.js` | Box scheduling and study queues |
 | `js/importer.js` | JSON import/export and backups |
 | `js/sync.js` | Supabase sign-in and push/pull sync |
+| `js/rewards.js` | Points, levels, streaks and milestones |
 | `config.js` | Supabase URL and anon key |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline support and home-screen install |
 | `supabase/schema.sql` | Database table, security rules, conflict trigger |

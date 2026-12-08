@@ -2,6 +2,7 @@ import * as store from './store.js';
 import * as L from './leitner.js';
 import * as sync from './sync.js';
 import * as io from './importer.js';
+import * as R from './rewards.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
@@ -39,6 +40,8 @@ function fmtWhen(t) {
   return day === 'today' ? time : `${day}, ${time}`;
 }
 const pct = (x) => `${Math.round(x * 100)}%`;
+const fmtNum = (n) => Math.round(n).toLocaleString();
+const fmtDate = (t) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
 // ---------- Feedback: sound, haptics, toast ----------
 let audioCtx = null;
@@ -67,7 +70,8 @@ const sounds = {
   flip: () => tone([620], 0.035),
   got: () => tone([660, 880], 0.07),
   miss: () => tone([310, 230], 0.09),
-  done: () => tone([523, 659, 784], 0.1)
+  done: () => tone([523, 659, 784], 0.1),
+  level: () => tone([523, 659, 784, 1047], 0.13)
 };
 function haptic(kind = 'tap') {
   if (!store.settings().haptics) return;
@@ -76,12 +80,85 @@ function haptic(kind = 'tap') {
 }
 
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, ms = 2200) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+/** "+12" that floats up from the answer buttons. */
+function floatPoints(n) {
+  if (!n) return;
+  const el = document.createElement('div');
+  el.className = 'float-pts';
+  el.setAttribute('aria-hidden', 'true');
+  el.textContent = `+${n}`;
+  const btns = $('.answer-btns')?.getBoundingClientRect();
+  if (btns) { el.style.top = `${Math.max(0, btns.top - 30)}px`; el.style.bottom = 'auto'; }
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 900);
+}
+
+// ---------- Points + milestones ----------
+const setLabel = (m) => `“${store.get(m.setId)?.name || m.name || 'a set'}”`;
+function mileTitle(m) {
+  switch (m.type) {
+    case 'level': return `Reached Level ${m.level}`;
+    case 'started': return `Started ${setLabel(m)}`;
+    case 'learned': return `Completed ${setLabel(m)}`;
+    case 'mastered': return `Mastered ${setLabel(m)}`;
+    case 'streak': return `${m.days}-day streak`;
+    case 'cards': return `${fmtNum(m.count)} cards learned`;
+    default: return 'Milestone';
+  }
+}
+function mileDetail(m) {
+  switch (m.type) {
+    case 'level': return `${fmtNum(R.levelStart(m.level))} points total`;
+    case 'started': return 'First cards studied';
+    case 'learned': return `Every card studied at least once · ${plural(m.cards, 'card')}`;
+    case 'mastered': return `Every card in Box 5 · ${plural(m.cards, 'card')}`;
+    case 'streak': return `Studied ${m.days} days in a row`;
+    case 'cards': return 'Cards studied at least once, all sets';
+    default: return '';
+  }
+}
+const MILE_ICON = { started: '▸', learned: '✓', mastered: '★', cards: '#' };
+const mileIcon = (m) =>
+  m.type === 'level' ? `<span class="mi lvl">${m.level}</span>`
+    : m.type === 'streak' ? `<span class="mi">${m.days}d</span>`
+      : `<span class="mi${m.type === 'mastered' ? ' star' : ''}">${MILE_ICON[m.type] || '•'}</span>`;
+
+function celebrate(list) {
+  const shown = list.filter((m) => m.type !== 'started');
+  if (!shown.length) return;
+  const lvl = shown.some((m) => m.type === 'level');
+  (lvl ? sounds.level : sounds.done)();
+  haptic('got');
+  toast(shown.map(mileTitle).join(' · '), 3500);
+}
+
+function levelCard({ link = true } = {}) {
+  const li = R.levelInfo(R.totalPoints());
+  const inner = `<div class="row"><span class="lvl-name">Level ${li.level}</span>
+      <span class="small muted">${fmtNum(li.points)} pts</span><span class="spacer"></span>
+      <span class="small muted">${fmtNum(li.need)} to Level ${li.level + 1}${link ? ' ›' : ''}</span></div>
+    <div class="meter" role="img" aria-label="${Math.round(li.frac * 100)}% of the way to level ${li.level + 1}"><i style="width:${(li.frac * 100).toFixed(1)}%"></i></div>`;
+  return link ? `<a class="panel level-card" href="#/timeline">${inner}</a>` : `<div class="panel level-card">${inner}</div>`;
+}
+
+/** Re-check milestones after sync or at startup, without fanfare. */
+let checkTimer = null;
+const READONLY = /^#?\/?$|^#\/set\/|^#\/stats$|^#\/timeline$/;
+function silentCheck(delay = 1500) {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(async () => {
+    if (/^#\/study\//.test(location.hash)) return; // the session checks after each answer
+    const fresh = await R.checkMilestones();
+    if (fresh.length && READONLY.test(location.hash || '#/')) route({ keepScroll: true });
+  }, delay);
 }
 
 // ---------- Modals ----------
@@ -272,7 +349,8 @@ const routes = [
   [/^#\/card\/([^/?]+)\/([^/?]+)$/, cardView],
   [/^#\/study\/([^/?]+)(?:\?(.*))?$/, studyView],
   [/^#\/stats$/, statsView],
-  [/^#\/settings$/, settingsView]
+  [/^#\/settings$/, settingsView],
+  [/^#\/timeline$/, timelineView]
 ];
 
 function route({ keepScroll = false } = {}) {
@@ -295,8 +373,8 @@ window.addEventListener('hashchange', () => route());
 // Refresh read-only screens when sync brings in changes.
 store.onChange(({ fromSync }) => {
   if (!fromSync) return;
-  const h = location.hash || '#/';
-  if (/^#?\/?$|^#\/set\/|^#\/stats$/.test(h)) route({ keepScroll: true });
+  if (READONLY.test(location.hash || '#/')) route({ keepScroll: true });
+  silentCheck();
 });
 
 // ---------- Home ----------
@@ -308,6 +386,9 @@ function homeView() {
   const render = () => {
     const sums = sets.map((s) => [s, L.summary(s.id)]);
     const studyCount = sums.reduce((a, [, x]) => a + x.due + x.newAvailable, 0);
+    const st = store.settings();
+    const allHref = (mode) => `#/study/all?mode=${mode}&rev=${st.reverse ? 1 : 0}&shuf=${st.shuffle ? 1 : 0}`;
+    const aheadN = sets.length && !studyCount ? L.buildQueue(sets.map((s) => s.id), { mode: 'ahead' }).length : 0;
     const rows = sums.map(([s, x], i) => {
       const badge = x.due ? `<span class="badge due">${x.due} due</span>` : x.newAvailable ? `<span class="badge">${x.newAvailable} new</span>` : '';
       const mainHtml = `<div class="main"><div class="name">${esc(s.name)}</div>
@@ -321,8 +402,10 @@ function homeView() {
     }).join('');
 
     view.innerHTML = `
-      ${sets.length && studyCount ? `<a class="btn primary block" href="#/study/all?mode=due&rev=${store.settings().reverse ? 1 : 0}&shuf=${store.settings().shuffle ? 1 : 0}" style="margin:4px 0 6px">Study all due · ${studyCount}</a>` : ''}
-      ${sets.length && !studyCount ? `<p class="muted small" style="margin:6px 4px">All caught up for today.</p>` : ''}
+      ${sets.length ? levelCard() : ''}
+      ${sets.length && studyCount ? `<a class="btn primary block" href="${allHref('due')}" style="margin:4px 0 6px">Study all due · ${studyCount}</a>` : ''}
+      ${sets.length && !studyCount ? `<div class="row" style="margin:6px 4px"><span class="muted small">All caught up for today.</span><span class="spacer"></span>
+        ${aheadN ? `<a class="btn sm" href="${allHref('ahead')}">Study ahead · ${aheadN}</a>` : ''}</div>` : ''}
       <div class="row"><div class="section-title">Sets</div><span class="spacer"></span>
         ${sets.length > 1 ? `<button class="btn sm" data-act="reorder">${reorder ? 'Done' : 'Reorder'}</button>` : ''}</div>
       ${sets.length ? `<ul class="list panel">${rows}</ul>` : `<div class="panel empty">No sets yet.<br>Create one, import JSON, or try the sample.<div style="margin-top:12px"><button class="btn sm" data-act="sample">Load sample set</button></div></div>`}
@@ -365,6 +448,62 @@ function homeView() {
 }
 
 // ---------- Set ----------
+const keyTime = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
+
+/** One entry per day the set was studied, newest first. */
+function setDays(setId) {
+  const logs = store.list('log', (l) => l.setId === setId && l.reviewed > 0).sort((a, b) => (a.start || 0) - (b.start || 0));
+  const byDay = new Map();
+  for (const l of logs) {
+    let d = byDay.get(l.day);
+    if (!d) {
+      d = { day: l.day, reviewed: 0, learned: 0, up: 0, back: 0, ms: 0, points: 0, mastery: null, detail: true, cleared: false, miles: [] };
+      byDay.set(l.day, d);
+    }
+    d.reviewed += l.reviewed || 0;
+    d.ms += l.ms || 0;
+    d.points += R.logPoints(l);
+    if (l.learned == null) d.detail = false; // logged before this was tracked
+    d.learned += l.learned || 0;
+    d.up += l.up || 0;
+    d.back += l.back || 0;
+    if (Number.isFinite(l.mastery)) d.mastery = l.mastery;
+    if (l.cleared) d.cleared = true;
+  }
+  const days = [...byDay.values()];
+  let prev = days.length && days[0].mastery != null ? 0 : null;
+  for (const d of days) {
+    d.delta = d.mastery != null && prev != null ? d.mastery - prev : null;
+    prev = d.mastery;
+  }
+  for (const m of R.milestones((m) => m.setId === setId).reverse()) byDay.get(L.dayKey(m.at))?.miles.push(m);
+  return days.reverse();
+}
+
+const SET_MILE_CHIP = { started: '▸ Started', learned: '✓ Completed', mastered: '★ Mastered' };
+function setDayRow(d) {
+  const t = keyTime(d.day);
+  const rel = fmtDay(t);
+  const parts = [plural(d.reviewed, 'review')];
+  if (d.detail) {
+    if (d.learned) parts.push(`${d.learned} new`);
+    if (d.up) parts.push(`${d.up} moved up`);
+    if (d.back) parts.push(`${d.back} missed`);
+  }
+  parts.push(fmtDur(d.ms));
+  const chips = d.miles.map((m) => SET_MILE_CHIP[m.type]).filter(Boolean);
+  if (d.cleared) chips.unshift('All due cards done');
+  const delta = d.delta ? Math.round(d.delta * 100) : 0;
+  return `<li class="tl-item">
+    <div class="row"><strong>${fmtDate(t)}</strong>${rel === 'today' || rel === 'yesterday' ? `<span class="small muted">${rel}</span>` : ''}
+      <span class="spacer"></span><span class="pts">+${fmtNum(d.points)} pts</span></div>
+    ${d.mastery != null ? `<div class="tl-m"><div class="meter" aria-hidden="true"><i style="width:${(d.mastery * 100).toFixed(1)}%"></i></div>
+      <span class="small">${pct(d.mastery)} mastered${delta ? ` <span class="muted">(${delta > 0 ? '+' : '−'}${Math.abs(delta)}%)</span>` : ''}</span></div>` : ''}
+    <div class="small muted">${parts.join(' · ')}</div>
+    ${chips.length ? `<div class="chips">${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>` : ''}
+  </li>`;
+}
+
 function setView(setId) {
   const set = store.get(setId);
   if (!set) { location.hash = '#/'; return; }
@@ -373,6 +512,18 @@ function setView(setId) {
   const cards = store.cards(setId);
   const st = store.settings();
   const studyN = x.due + x.newAvailable;
+  const aheadN = L.buildQueue([setId], { mode: 'ahead' }).length;
+  const todayN = L.buildQueue([setId], { mode: 'today' }).length;
+  const sk = R.streak(setId);
+  const bonus = Math.round((R.multiplier(R.streakForToday(setId)) - 1) * 100);
+  const days = setDays(setId);
+  let showAllDays = false;
+  const daysHtml = () => {
+    if (!days.length) return `<div class="empty">Study this set to start its timeline.</div>`;
+    const list = showAllDays ? days : days.slice(0, 5);
+    return `<ol class="tl">${list.map(setDayRow).join('')}</ol>
+      ${days.length > 5 ? `<button class="btn sm tl-more" data-act="days">${showAllDays ? 'Show fewer' : `Show all ${days.length} days`}</button>` : ''}`;
+  };
 
   let nextDue = null;
   for (const c of cards) {
@@ -402,6 +553,8 @@ function setView(setId) {
         <span class="spacer"></span><span class="small muted">${plural(x.total, 'card')} · ${x.due} due · ${x.newAvailable} new today</span></div>
       <div style="margin-top:8px">${boxBar(x.boxes, true)}</div>
       ${boxLegend(x.boxes)}
+      ${sk.days ? `<div class="small" style="margin-top:8px"><strong>${sk.days}-day streak</strong>
+        <span class="muted">${bonus ? ` · +${bonus}% points` : ''}${sk.today ? '' : ' · study today to keep it'}</span></div>` : ''}
     </div>
     <div class="panel" style="margin-top:10px">
       <div class="setting"><span class="label">Reverse (show back first)</span>
@@ -413,8 +566,14 @@ function setView(setId) {
       ${studyN
         ? `<a class="btn primary block" href="${studyHref('due')}">Study · ${x.due} due + ${x.newAvailable} new</a>`
         : `<button class="btn primary block" disabled>All caught up${nextDue ? ` · next due ${fmtDay(nextDue)}` : ''}</button>`}
-      ${x.total ? `<a class="btn block" style="margin-top:8px" href="${studyHref('all')}">Practice all ${x.total} (boxes unchanged)</a>` : ''}
+      ${x.total ? `<div class="grid2" style="margin-top:8px">
+        ${aheadN ? `<a class="btn" href="${studyHref('ahead')}">Study ahead · ${aheadN}</a>` : '<button class="btn" disabled>Study ahead · 0</button>'}
+        ${todayN ? `<a class="btn" href="${studyHref('today')}">Review today · ${todayN}</a>` : '<button class="btn" disabled>Review today · 0</button>'}
+      </div>
+      <p class="small muted" style="margin:6px 4px 0">Ahead moves cards up before they're due, one box a day, for half points. Review today repeats today's cards; boxes don't change.</p>` : ''}
     </div>
+    <div class="section-title">Timeline</div>
+    <div class="panel" id="setDays">${daysHtml()}</div>
     <div class="row" style="margin-top:6px"><div class="section-title">Cards</div><span class="spacer"></span>
       <a class="btn sm primary" href="#/card/${encodeURIComponent(setId)}/new">+ Add card</a></div>
     ${cards.length > 6 ? `<input type="search" id="cardSearch" placeholder="Search cards" style="margin-bottom:8px">` : ''}
@@ -438,7 +597,10 @@ function setView(setId) {
     const a = e.target.closest('[data-act]');
     if (!a) return;
     const act = a.dataset.act;
-    if (act === 'rename') {
+    if (act === 'days') {
+      showAllDays = !showAllDays;
+      $('#setDays').innerHTML = daysHtml();
+    } else if (act === 'rename') {
       const name = await promptText('Rename set', set.name);
       if (name && name !== set.name) { await store.put({ ...set, name }); route({ keepScroll: true }); }
     } else if (act === 'import') {
@@ -575,23 +737,49 @@ function cardView(setId, cardId) {
 }
 
 // ---------- Study ----------
+/** Next-step links that point at the current page still need to restart it. */
+function goNext(e) {
+  const a = e.target.closest('[data-go]');
+  if (a && a.getAttribute('href') === location.hash) { e.preventDefault(); route(); }
+}
+
+const MODES = ['due', 'ahead', 'today'];
+const EMPTY = {
+  due: ['All caught up', 'Nothing is due right now.'],
+  ahead: ['Nothing to study ahead', 'Every card was already studied today.'],
+  today: ['Nothing studied today', 'Cards you answer today show up here for another pass.']
+};
+
 function studyView(setId, query) {
   const params = new URLSearchParams(query || '');
-  const mode = params.get('mode') === 'all' ? 'all' : 'due';
+  const mode = MODES.includes(params.get('mode')) ? params.get('mode') : 'due';
   const rev = params.get('rev') === '1';
   const shuf = params.get('shuf') === '1';
   const all = setId === 'all';
   const set = all ? null : store.get(setId);
   if (!all && !set) { location.hash = '#/'; return; }
   const backTo = all ? '#/' : `#/set/${encodeURIComponent(setId)}`;
-  setHeader(all ? 'All due' : set.name, { back: backTo });
+  setHeader(all ? 'All sets' : set.name, { back: backTo });
 
   const setIds = all ? store.sets().map((s) => s.id) : [setId];
+  const hrefFor = (m) => `#/study/${encodeURIComponent(setId)}?mode=${m}&rev=${rev ? 1 : 0}&shuf=${shuf ? 1 : 0}`;
+  /** Buttons for what else can be studied now. */
+  const nextButtons = () => {
+    const n = Object.fromEntries(MODES.map((m) => [m, L.buildQueue(setIds, { mode: m }).length]));
+    const b = [];
+    if (n.due) b.push(`<a class="btn primary" href="${hrefFor('due')}" data-go="due">${mode === 'due' ? 'Keep going' : 'Study'} · ${n.due}</a>`);
+    if (n.ahead) b.push(`<a class="btn" href="${hrefFor('ahead')}" data-go="ahead">Study ahead · ${n.ahead}</a>`);
+    if (n.today) b.push(`<a class="btn" href="${hrefFor('today')}" data-go="today">Review today · ${n.today}</a>`);
+    return b.join('');
+  };
+
   const queue = L.buildQueue(setIds, { mode, shuffle: shuf });
   const uniqueTotal = queue.length;
   if (!uniqueTotal) {
-    view.innerHTML = `<div class="done-card"><div class="big">All caught up</div>
-      <p class="muted">Nothing is due right now.</p><a class="btn" href="${backTo}">Back</a></div>`;
+    view.innerHTML = `<div class="done-card"><div class="big">${EMPTY[mode][0]}</div>
+      <p class="muted">${EMPTY[mode][1]}</p>
+      <div class="next-btns"><a class="btn" href="${backTo}">Back</a>${nextButtons()}</div></div>`;
+    view.onclick = goNext;
     return;
   }
 
@@ -602,9 +790,12 @@ function studyView(setId, query) {
   const missed = new Set();
   const done = new Set();
   const logsBySet = new Map();
+  const multBySet = new Map(); // streak bonus, fixed for the session
+  const sessionMiles = [];
   const start = Date.now();
   let last = start;
-  let answered = 0, right = 0, promoted = 0, demoted = 0;
+  let answered = 0, right = 0, promoted = 0, demoted = 0, points = 0;
+  const levelBefore = R.levelInfo(R.totalPoints()).level;
 
   const current = () => {
     while (idx < queue.length && !store.get(queue[idx])) idx++; // skip cards deleted mid-session
@@ -625,11 +816,13 @@ function studyView(setId, query) {
     const q = rev ? ['Back', c.back, c.backImg] : ['Front', c.front, c.frontImg];
     const a = rev ? ['Front', c.front, c.frontImg] : ['Back', c.back, c.backImg];
     const box = L.boxOf(c.id);
+    const kind = R.kindOf(c, { mode, retry: missed.has(c.id) });
+    const label = missed.has(c.id) ? 'Retry' : mode === 'today' ? `Again · ${BOX_LABELS[box]}` : kind === 'early' ? `Early · ${BOX_LABELS[box]}` : BOX_LABELS[box];
     const progress = Math.round((done.size / uniqueTotal) * 100);
     view.innerHTML = `<div class="study">
       <div class="study-top"><span>${done.size}/${uniqueTotal}</span>
         <div class="progress"><div style="width:${progress}%"></div></div>
-        <span>${mode === 'all' ? 'Practice' : missed.has(c.id) ? 'Retry' : BOX_LABELS[box]}</span></div>
+        <span>${label}</span><span class="pts" title="Points this session">+${fmtNum(points)}</span></div>
       <div class="flashcard" id="fc" role="button" tabindex="0" aria-label="${flipped ? 'Answer shown' : 'Show answer'}">
         ${side(...q)}
         ${flipped ? `<div class="answer">${side(...a)}</div>` : `<div class="hint">Tap to show answer</div>`}
@@ -660,21 +853,8 @@ function studyView(setId, query) {
     answered++;
     if (correct) right++;
     const retry = missed.has(c.id);
-    const writes = [];
-    if (mode === 'due') {
-      const before = L.boxOf(c.id);
-      const p = L.answer(c, correct, { retry });
-      if (!retry) {
-        if (!correct) demoted++;
-        else if (p.box > before) promoted++;
-      }
-      writes.push(p);
-    }
-    const prev = logsBySet.get(c.setId) ||
-      { id: store.uid(), kind: 'log', setId: c.setId, day: L.dayKey(start), start, ms: 0, reviewed: 0, correct: 0, mode };
-    const log = { ...prev, ms: prev.ms + dt, reviewed: prev.reviewed + 1, correct: prev.correct + (correct ? 1 : 0) };
-    logsBySet.set(c.setId, log);
-    writes.push(log);
+    const kind = R.kindOf(c, { mode, retry, now });
+    const before = L.boxOf(c.id);
 
     if (correct) done.add(c.id);
     else {
@@ -684,7 +864,43 @@ function studyView(setId, query) {
     (correct ? sounds.got : sounds.miss)();
     haptic(correct ? 'got' : 'miss');
     $('#fc')?.classList.add(correct ? 'swipe-right' : 'swipe-left');
-    await store.put(...writes);
+
+    const p = L.answer(c, correct, { retry, practice: mode === 'today' });
+    await store.put(p);
+    const counts = mode !== 'today' && !retry;
+    const up = counts && correct && p.box > before ? 1 : 0;
+    const back = counts && !correct ? 1 : 0;
+    promoted += up;
+    demoted += back;
+
+    if (!multBySet.has(c.setId)) multBySet.set(c.setId, R.multiplier(R.streakForToday(c.setId)));
+    const mult = multBySet.get(c.setId);
+    const x = L.summary(c.setId);
+    const cleared = kind === 'review' && x.due === 0 && !R.clearedToday(c.setId);
+
+    // The log keeps answer counts by kind; points are worked out from them.
+    const prev = logsBySet.get(c.setId) ||
+      { id: store.uid(), kind: 'log', setId: c.setId, day: L.dayKey(start), start, mode, mult,
+        ms: 0, reviewed: 0, correct: 0, learned: 0, up: 0, back: 0, tally: {} };
+    const tally = { ...prev.tally, [kind]: [...(prev.tally[kind] || [0, 0])] };
+    tally[kind][correct ? 0 : 1]++;
+    const log = {
+      ...prev, end: now, ms: prev.ms + dt, reviewed: prev.reviewed + 1, correct: prev.correct + (correct ? 1 : 0),
+      tally, learned: prev.learned + (kind === 'new' ? 1 : 0),
+      up: prev.up + up, back: prev.back + back, mastery: x.mastery, cleared: !!(prev.cleared || cleared)
+    };
+    const pts = R.logPoints(log) - R.logPoints(prev);
+    logsBySet.set(c.setId, log);
+    points = [...logsBySet.values()].reduce((s, l) => s + R.logPoints(l), 0);
+    await store.put(log);
+
+    floatPoints(pts);
+    if (cleared) toast(`All due cards done${all ? ` in “${store.get(c.setId)?.name}”` : ''} · +${Math.round(R.CLEAR_BONUS * mult)} bonus`);
+    const fresh = await R.checkMilestones();
+    if (fresh.length) {
+      sessionMiles.push(...fresh);
+      celebrate(fresh);
+    }
     setTimeout(() => {
       idx++;
       flipped = false;
@@ -698,15 +914,19 @@ function studyView(setId, query) {
     finished = true;
     sounds.done();
     const ms = [...logsBySet.values()].reduce((s, l) => s + l.ms, 0);
-    const more = mode === 'due' ? L.buildQueue(setIds, { mode }).length : 0;
+    const li = R.levelInfo(R.totalPoints());
+    const miles = sessionMiles.filter((m) => m.type !== 'started');
+    const nb = nextButtons();
     view.innerHTML = `<div class="done-card">
       <div class="big">Done</div>
       <p class="muted">${plural(uniqueTotal, 'card')} · ${answered ? pct(right / answered) : '0%'} correct · ${fmtDur(ms)}</p>
-      ${mode === 'due' ? `<p class="small muted">${promoted} moved up · ${demoted} back to Box 1</p>` : '<p class="small muted">Practice: boxes unchanged</p>'}
-      <div class="row" style="justify-content:center;margin-top:16px">
-        <a class="btn primary" href="${backTo}">Back</a>
-        ${more ? `<button class="btn" data-act="again">Keep going (${more})</button>` : ''}
-      </div></div>`;
+      <p class="small muted">${mode === 'today' ? 'Same-day review: boxes unchanged' : `${promoted} moved up · ${demoted} back to Box 1`}</p>
+      <div class="earned">+${fmtNum(points)} points${li.level > levelBefore ? ` · <strong>Level ${li.level}!</strong>` : ''}</div>
+      <div class="done-level">${levelCard({ link: false })}</div>
+      ${miles.length ? `<ul class="list panel done-miles">${miles.map((m) => `<li><div class="item">${mileIcon(m)}
+        <div class="main"><div class="name">${esc(mileTitle(m))}</div><div class="sub">${esc(mileDetail(m))}</div></div>
+        ${R.milePoints(m) ? `<span class="pts">+${fmtNum(R.milePoints(m))}</span>` : ''}</div></li>`).join('')}</ul>` : ''}
+      <div class="next-btns"><a class="btn${nb.includes('primary') ? '' : ' primary'}" href="${backTo}">Back</a>${nb}</div></div>`;
     sync.sync();
   }
 
@@ -731,12 +951,12 @@ function studyView(setId, query) {
   }
 
   view.onclick = (e) => {
+    goNext(e);
     const a = e.target.closest('[data-act]');
     if (!a) return;
     if (a.dataset.act === 'flip') flip();
     else if (a.dataset.act === 'got') answer(true);
     else if (a.dataset.act === 'miss') answer(false);
-    else if (a.dataset.act === 'again') route();
   };
   const onKey = (e) => {
     if (finished || $('.modal-back') || e.target.closest?.('input, textarea')) return;
@@ -853,6 +1073,75 @@ function statsView() {
   bars.addEventListener('click', show);
 }
 
+// ---------- Timeline (levels + milestones) ----------
+function pointsHelpHtml() {
+  const P = R.POINTS;
+  const row = (label, [g, m]) => `<tr><td>${label}</td><td>${g}</td><td>${m}</td></tr>`;
+  return `<table class="stats pts-table"><thead><tr><th>Each answer</th><th>Got it</th><th>Missed</th></tr></thead><tbody>
+      ${row('A card that’s due', P.review)}
+      ${row('New card (first time)', P.new)}
+      ${row('Study ahead (not due yet)', P.early)}
+      ${row('Same day again: Review today, retries', P.again)}
+    </tbody></table>
+    <ul class="small help-list">
+      <li><strong>Set streaks:</strong> +${Math.round(R.STREAK_STEP * 100)}% for each day in a row you study a set, up to double at ${R.STREAK_CAP_DAYS} days.</li>
+      <li><strong>All due cards done</strong> in a set: +${R.CLEAR_BONUS}, once a day per set (streak bonus applies).</li>
+      <li><strong>Milestones:</strong> completing a set +${R.BONUS.learnedPerCard} per card, mastering a set +${R.BONUS.masteredPerCard} per card,
+        a streak +${R.BONUS.streakPerDay} per day of it, cards-learned goals +${R.BONUS.cardsPerCard} per card.</li>
+      <li><strong>Levels:</strong> each level takes ${fmtNum(R.LEVEL_STEP)} × your current level in points.</li>
+      <li>Missing a due card still earns points, and it comes back sooner, so grade yourself honestly.</li>
+    </ul>`;
+}
+
+function timelineView() {
+  setHeader('Timeline', { back: '#/settings' });
+  const total = R.totalPoints();
+  const li = R.levelInfo(total);
+  const sk = R.streak();
+  const miles = R.milestones();
+
+  const next = [[`Level ${li.level + 1}`, `${fmtNum(li.need)} points to go`]];
+  const sGoal = R.STREAK_GOALS.find((g) => g > sk.days && !store.get(`m:streak:${g}`));
+  if (sGoal) next.push([`${sGoal}-day streak`, `${plural(sGoal - sk.days, 'more day')}${sk.days && !sk.today ? ', starting today' : ''}`]);
+  const learned = R.cardsLearned();
+  const cGoal = R.CARD_GOALS.find((g) => g > learned && !store.get(`m:cards:${g}`));
+  if (cGoal) next.push([`${fmtNum(cGoal)} cards learned`, `${fmtNum(cGoal - learned)} to go`]);
+  let close = null;
+  for (const s of store.sets()) {
+    if (store.get(`m:mastered:${s.id}`)) continue;
+    const x = L.summary(s.id);
+    if (x.total && x.mastery > 0 && (!close || x.mastery > close.x.mastery)) close = { s, x };
+  }
+  if (close) next.push([`Master “${close.s.name}”`, `${pct(close.x.mastery)} there · ${plural(close.x.total - close.x.boxes[L.MAX_BOX], 'card')} to get to Box 5`]);
+
+  let month = '';
+  const rows = miles.map((m) => {
+    const mo = new Date(m.at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const head = mo !== month ? `<li class="tl-month">${esc(mo)}</li>` : '';
+    month = mo;
+    return `${head}<li class="tl-item mile">${mileIcon(m)}<div class="main">
+      <div class="row"><strong>${esc(mileTitle(m))}</strong><span class="spacer"></span>${R.milePoints(m) ? `<span class="pts">+${fmtNum(R.milePoints(m))}</span>` : ''}</div>
+      <div class="small muted">${fmtDate(m.at)} · ${esc(mileDetail(m))}</div></div></li>`;
+  }).join('');
+
+  view.innerHTML = `
+    ${levelCard({ link: false })}
+    <div class="tiles" style="margin-top:8px">
+      <div class="tile"><div class="v">${fmtNum(R.pointsOn(L.dayKey()))}</div><div class="k">points today</div></div>
+      <div class="tile"><div class="v">${sk.days}</div><div class="k">day streak${sk.days && !sk.today ? ' · study today' : ''}</div></div>
+      <div class="tile"><div class="v">${R.bestStreak()}</div><div class="k">best streak</div></div>
+      <div class="tile"><div class="v">${miles.length}</div><div class="k">milestones</div></div>
+    </div>
+
+    <div class="section-title">Up next</div>
+    <ul class="list panel">${next.map(([a, b]) => `<li><div class="item"><div class="main"><div class="name">${esc(a)}</div><div class="sub">${esc(b)}</div></div></div></li>`).join('')}</ul>
+
+    <div class="section-title">Milestones</div>
+    <div class="panel">${miles.length ? `<ol class="tl miles">${rows}</ol>` : '<div class="empty">Study a set to reach your first milestone.</div>'}</div>
+
+    <details class="panel help"><summary>How points work</summary><div class="pad" style="padding-top:0">${pointsHelpHtml()}</div></details>`;
+}
+
 // ---------- Settings ----------
 function applyAppearance() {
   const s = store.settings();
@@ -891,7 +1180,15 @@ function settingsView() {
         <button class="btn sm" data-act="syncnow">Sync now</button></div>`;
   };
 
+  const li = R.levelInfo(R.totalPoints());
   view.innerHTML = `
+    <div class="section-title">Progress</div>
+    <div class="panel">
+      <a class="setting link" href="#/timeline"><span class="label"><strong>Timeline</strong><br>
+        <span class="small muted">Level ${li.level} · ${fmtNum(li.points)} points · ${plural(R.milestones().length, 'milestone')}</span></span>
+        <span class="chev" aria-hidden="true">›</span></a>
+    </div>
+
     <div class="section-title">Appearance</div>
     <div class="panel">
       <div class="setting"><span class="label">Theme</span>${seg('theme', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']])}</div>
@@ -908,7 +1205,8 @@ function settingsView() {
     <div class="panel">
       <div class="setting"><span class="label">New cards per day, per set</span>
         <input type="number" id="newPerDay" min="0" max="999" value="${store.settings().newPerDay}" style="width:84px;text-align:right"></div>
-      <div class="setting small muted" style="display:block">Boxes: missed → Box 1 (tomorrow). Got it → next box. Review gaps: Box 1 · 1 day, Box 2 · 3 days, Box 3 · 7 days, Box 4 · 14 days, Box 5 · 30 days.</div>
+      <div class="setting small muted" style="display:block">Boxes: missed → Box 1 (tomorrow). Got it → next box. Review gaps: Box 1 · 1 day, Box 2 · 3 days, Box 3 · 7 days, Box 4 · 14 days, Box 5 · 30 days.
+        <br>Study ahead moves cards up before they're due, one box per day. Review today repeats today's cards without changing boxes.</div>
     </div>
 
     <div class="section-title">Sync</div>
@@ -1023,6 +1321,7 @@ async function boot() {
   sync.onStatus(updateDot);
   updateDot(sync.status());
   route();
+  silentCheck(300); // records milestones from study done before this version, or on other devices
   sync.autoSync();
   const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
   if ('serviceWorker' in navigator && !local) {

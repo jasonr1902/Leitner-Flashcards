@@ -304,3 +304,66 @@ pre.code {
 
 .done-card { text-align: center; padding: 24px 12px; }
 .done-card .big { font-size: 2.2rem; font-weight: 700; }
+.done-card p { margin: 6px 0; }
+.earned { font-size: 1.25rem; font-weight: 700; color: var(--accent); margin-top: 12px; }
+.done-level, .done-miles { max-width: 420px; margin: 10px auto 0; text-align: left; }
+.done-level .level-card { margin: 0; }
+.next-btns { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+
+/* Points + levels */
+.level-card { display: block; padding: 10px 12px; margin: 0 0 10px; color: inherit; text-decoration: none; }
+a.level-card:hover { background: var(--surface-2); }
+.lvl-name { font-weight: 700; }
+.meter { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+.meter > i { display: block; height: 100%; background: var(--bar); border-radius: 3px; }
+.pts { font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.study-top .pts { min-width: 3.4em; text-align: right; }
+.float-pts {
+  position: fixed; left: 50%; bottom: calc(var(--safe-bottom) + 130px); z-index: 40; pointer-events: none;
+  font-weight: 700; font-size: 1.15rem; color: var(--accent);
+  animation: float-up .9s ease-out forwards;
+}
+@keyframes float-up { from { opacity: 1; transform: translate(-50%, 0); } to { opacity: 0; transform: translate(-50%, -50px); } }
+@keyframes fade-out { from { opacity: 1; transform: translateX(-50%); } to { opacity: 0; transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .float-pts { animation-name: fade-out; } }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.grid2 .btn { padding: 0 8px; }
+a.setting { color: inherit; text-decoration: none; }
+a.setting:hover { background: var(--surface-2); }
+.chev { color: var(--text-2); font-size: 1.4rem; line-height: 1; }
+
+/* Timelines: set days and milestones */
+.tl { list-style: none; margin: 0; padding: 4px 12px 4px 30px; position: relative; }
+.tl::before { content: ""; position: absolute; left: 15px; top: 16px; bottom: 16px; width: 2px; background: var(--line); }
+.tl-item { position: relative; padding: 10px 0; border-top: 1px solid var(--line); }
+.tl-item:first-child, .tl-month + .tl-item { border-top: 0; }
+.tl > .tl-item:not(.mile)::before {
+  content: ""; position: absolute; left: -20px; top: 15px; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--surface); border: 2px solid var(--bar);
+}
+.tl-m { display: flex; align-items: center; gap: 8px; margin: 4px 0 2px; }
+.tl-m .meter { flex: 1; max-width: 200px; margin: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.chip { font-size: .75rem; padding: 1px 8px; border-radius: 99px; background: var(--surface-2); }
+.tl-more { margin: 0 0 10px 30px; }
+.tl.miles { padding-left: 12px; }
+.tl.miles::before { left: 23px; }
+.tl-item.mile { display: flex; gap: 10px; align-items: flex-start; }
+.tl-item.mile .main { flex: 1; min-width: 0; }
+.tl-month {
+  padding: 12px 0 2px 36px; font-size: .75rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: .04em; color: var(--text-2);
+}
+.mi {
+  flex: none; position: relative; z-index: 1; display: inline-grid; place-items: center;
+  width: 24px; height: 24px; border-radius: 50%; background: var(--surface); border: 2px solid var(--bar);
+  font-size: .68rem; font-weight: 700; line-height: 1;
+}
+.mi.lvl { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.mi.star { color: var(--bar); font-size: .85rem; }
+details.help { margin-top: 14px; }
+details.help summary { padding: 12px; cursor: pointer; font-weight: 600; }
+.pts-table { margin-bottom: 4px; }
+.help-list { padding-left: 18px; margin: 8px 0 0; }
+.help-list li { margin: 4px 0; }

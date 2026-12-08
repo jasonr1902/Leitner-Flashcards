@@ -1,7 +1,7 @@
 // Service worker: precache the app shell, then stale-while-revalidate for
 // same-origin GETs. Cross-origin requests (Supabase) are never touched.
 // Bump VERSION when you want every device to drop the old cache.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = `flashcards-${VERSION}`;
 const SHELL = [
   './',
@@ -14,6 +14,7 @@ const SHELL = [
   './js/leitner.js',
   './js/sync.js',
   './js/importer.js',
+  './js/rewards.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
